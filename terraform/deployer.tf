@@ -73,6 +73,14 @@ resource "google_storage_bucket_iam_member" "deploy_sa_staging_bucket" {
   member = local.deploy_sa_member
 }
 
+# Managing the function SA's binding on the state bucket. Like the staging
+# bucket, the bucket itself is created by a human.
+resource "google_storage_bucket_iam_member" "deploy_sa_state_bucket" {
+  bucket = google_storage_bucket.state_bucket.name
+  role   = "roles/storage.admin"
+  member = local.deploy_sa_member
+}
+
 # The module grants the build SA read access on the Google-managed source
 # bucket; the deployer needs to be able to set IAM on that bucket to manage
 # the binding. legacyBucketOwner is the narrowest predefined role that carries

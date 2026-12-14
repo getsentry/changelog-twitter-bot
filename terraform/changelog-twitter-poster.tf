@@ -11,6 +11,7 @@ module "changelog-twitter-poster" {
 
   environment_variables = {
     RSS_FEED_URL = "https://sentry.io/changelog/feed.xml"
+    STATE_BUCKET = google_storage_bucket.state_bucket.name
     SENTRY_DSN   = "https://c11f58f9dcc1025a77ec56fc35853ee1@o1.ingest.us.sentry.io/4507657212592128"
   }
 
@@ -36,4 +37,10 @@ module "changelog-twitter-poster" {
       version = "latest"
     },
   ]
+}
+
+resource "google_storage_bucket_iam_member" "function_sa_state_bucket" {
+  bucket = google_storage_bucket.state_bucket.name
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${module.changelog-twitter-poster.function_sa_email}"
 }

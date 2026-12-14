@@ -16,6 +16,8 @@ def rss_feed(items):
     rendered = []
     for item in items:
         fields = [f"<title>{item['title']}</title>"]
+        if "guid" in item:
+            fields.append(f"<guid>{item['guid']}</guid>")
         if "link" in item:
             fields.append(f"<link>{item['link']}</link>")
         if "description" in item:
@@ -84,111 +86,77 @@ def rss_session(monkeypatch):
     return session
 
 
-def test_returns_only_entries_published_in_the_past_hour(frozen_now, rss_session):
+def test_returns_every_entry_in_feed_order_whatever_its_date(
+    frozen_now: datetime, rss_session: mock.MagicMock
+) -> None:
+    # Markdown entries are dated midnight and often merge days later, so the
+    # publish date must not decide whether an entry is returned.
     rss_session.get.return_value = http_response(
         rss_feed(
             [
                 {
-                    "title": "Fresh",
-                    "link": "https://sentry.io/changelog/fresh/",
+                    "title": "Newer",
+                    "guid": "https://sentry.io/changelog/newer",
+                    "link": "https://sentry.io/changelog/newer",
                     "description": "Published 30 minutes ago",
                     "published": frozen_now - timedelta(minutes=30),
                 },
                 {
-                    "title": "Stale",
-                    "link": "https://sentry.io/changelog/stale/",
-                    "description": "Published two hours ago",
-                    "published": frozen_now - timedelta(hours=2),
+                    "title": "Older",
+                    "guid": "https://sentry.io/changelog/older",
+                    "link": "https://sentry.io/changelog/older",
+                    "description": "Dated two days ago",
+                    "published": frozen_now - timedelta(days=2),
                 },
             ]
         )
     )
 
-    updates = main.fetch_rss_updates(FEED_URL)
-
-    assert updates == [
+    assert main.fetch_feed_entries(FEED_URL) == [
         {
-            "title": "Fresh",
+            "guid": "https://sentry.io/changelog/newer",
+            "title": "Newer",
             "description": "Published 30 minutes ago",
-            "link": "https://sentry.io/changelog/fresh/",
-        }
+            "link": "https://sentry.io/changelog/newer",
+        },
+        {
+            "guid": "https://sentry.io/changelog/older",
+            "title": "Older",
+            "description": "Dated two days ago",
+            "link": "https://sentry.io/changelog/older",
+        },
     ]
 
 
-def test_hour_boundary_is_inclusive(frozen_now, rss_session):
+def test_guid_falls_back_to_the_link(frozen_now: datetime, rss_session: mock.MagicMock) -> None:
+    rss_session.get.return_value = http_response(
+        rss_feed([{"title": "No guid", "link": "https://sentry.io/changelog/no-guid/"}])
+    )
+
+    [entry] = main.fetch_feed_entries(FEED_URL)
+
+    assert entry["guid"] == "https://sentry.io/changelog/no-guid/"
+
+
+def test_skips_entries_without_a_guid_or_link(
+    frozen_now: datetime, rss_session: mock.MagicMock, caplog: pytest.LogCaptureFixture
+) -> None:
     rss_session.get.return_value = http_response(
         rss_feed(
             [
-                {
-                    "title": "Exactly one hour",
-                    "link": "https://sentry.io/changelog/a/",
-                    "description": "",
-                    "published": frozen_now - timedelta(hours=1),
-                },
-                {
-                    "title": "One second older",
-                    "link": "https://sentry.io/changelog/b/",
-                    "description": "",
-                    "published": frozen_now - timedelta(hours=1, seconds=1),
-                },
+                {"title": "Anonymous", "description": "x"},
+                {"title": "Linked", "link": "https://sentry.io/changelog/linked/"},
             ]
         )
     )
 
-    titles = [u["title"] for u in main.fetch_rss_updates(FEED_URL)]
+    titles = [entry["title"] for entry in main.fetch_feed_entries(FEED_URL)]
 
-    assert titles == ["Exactly one hour"]
-
-
-def test_converts_non_utc_publish_dates(frozen_now, rss_session):
-    # 30 minutes ago, expressed in UTC-7. Naively reading the clock digits
-    # would put this entry seven hours in the future.
-    pacific = timezone(timedelta(hours=-7))
-    rss_session.get.return_value = http_response(
-        rss_feed(
-            [
-                {
-                    "title": "Pacific",
-                    "link": "https://sentry.io/changelog/pacific/",
-                    "description": "",
-                    "published": (frozen_now - timedelta(minutes=30)).astimezone(pacific),
-                },
-                {
-                    "title": "Pacific stale",
-                    "link": "https://sentry.io/changelog/pacific-stale/",
-                    "description": "",
-                    "published": (frozen_now - timedelta(minutes=90)).astimezone(pacific),
-                },
-            ]
-        )
-    )
-
-    titles = [u["title"] for u in main.fetch_rss_updates(FEED_URL)]
-
-    assert titles == ["Pacific"]
+    assert titles == ["Linked"]
+    assert "Skipping feed entry without a guid or link: Anonymous" in caplog.text
 
 
-def test_skips_entries_without_a_date(frozen_now, rss_session):
-    rss_session.get.return_value = http_response(
-        rss_feed(
-            [
-                {"title": "Undated", "link": "https://sentry.io/changelog/undated/", "description": "x"},
-                {
-                    "title": "Dated",
-                    "link": "https://sentry.io/changelog/dated/",
-                    "description": "y",
-                    "published": frozen_now - timedelta(minutes=5),
-                },
-            ]
-        )
-    )
-
-    titles = [u["title"] for u in main.fetch_rss_updates(FEED_URL)]
-
-    assert titles == ["Dated"]
-
-
-def test_falls_back_to_updated_date_for_atom_feeds(frozen_now, rss_session):
+def test_reads_atom_feeds(frozen_now: datetime, rss_session: mock.MagicMock) -> None:
     rss_session.get.return_value = http_response(
         atom_feed(
             [
@@ -196,22 +164,15 @@ def test_falls_back_to_updated_date_for_atom_feeds(frozen_now, rss_session):
                     "title": "Atom entry",
                     "link": "https://sentry.io/changelog/atom/",
                     "summary": "From an Atom feed",
-                    "updated": frozen_now - timedelta(minutes=10),
-                },
-                {
-                    "title": "Old atom entry",
-                    "link": "https://sentry.io/changelog/old-atom/",
-                    "summary": "Too old",
                     "updated": frozen_now - timedelta(days=1),
                 },
             ]
         )
     )
 
-    updates = main.fetch_rss_updates(FEED_URL)
-
-    assert updates == [
+    assert main.fetch_feed_entries(FEED_URL) == [
         {
+            "guid": "https://sentry.io/changelog/atom/",
             "title": "Atom entry",
             "description": "From an Atom feed",
             "link": "https://sentry.io/changelog/atom/",
@@ -219,24 +180,33 @@ def test_falls_back_to_updated_date_for_atom_feeds(frozen_now, rss_session):
     ]
 
 
-def test_missing_optional_fields_default_to_empty_strings(frozen_now, rss_session):
+def test_missing_optional_fields_default_to_empty_strings(
+    frozen_now: datetime, rss_session: mock.MagicMock
+) -> None:
     rss_session.get.return_value = http_response(
-        rss_feed([{"title": "Bare", "published": frozen_now - timedelta(minutes=1)}])
+        rss_feed([{"title": "Bare", "link": "https://sentry.io/changelog/bare"}])
     )
 
-    assert main.fetch_rss_updates(FEED_URL) == [{"title": "Bare", "description": "", "link": ""}]
+    assert main.fetch_feed_entries(FEED_URL) == [
+        {
+            "guid": "https://sentry.io/changelog/bare",
+            "title": "Bare",
+            "description": "",
+            "link": "https://sentry.io/changelog/bare",
+        }
+    ]
 
 
-def test_empty_feed_returns_no_updates(frozen_now, rss_session):
+def test_empty_feed_returns_no_entries(frozen_now: datetime, rss_session: mock.MagicMock) -> None:
     rss_session.get.return_value = http_response(rss_feed([]))
 
-    assert main.fetch_rss_updates(FEED_URL) == []
+    assert main.fetch_feed_entries(FEED_URL) == []
 
 
 def test_fetches_feed_url_with_timeout_and_cache_buster(frozen_now, rss_session):
     rss_session.get.return_value = http_response(rss_feed([]))
 
-    main.fetch_rss_updates(FEED_URL)
+    main.fetch_feed_entries(FEED_URL)
 
     rss_session.get.assert_called_once_with(
         FEED_URL,
@@ -251,7 +221,7 @@ def test_raises_on_persistent_http_error(frozen_now, rss_session, status_code):
     rss_session.get.return_value = http_response(b"", status_code=status_code)
 
     with pytest.raises(requests.HTTPError) as excinfo:
-        main.fetch_rss_updates(FEED_URL)
+        main.fetch_feed_entries(FEED_URL)
 
     assert excinfo.value.response.status_code == status_code
 
@@ -260,7 +230,7 @@ def test_propagates_connection_errors(frozen_now, rss_session):
     rss_session.get.side_effect = requests.ConnectionError("boom")
 
     with pytest.raises(requests.ConnectionError):
-        main.fetch_rss_updates(FEED_URL)
+        main.fetch_feed_entries(FEED_URL)
 
 
 def test_malformed_feed_logs_a_warning_and_returns_nothing(frozen_now, rss_session, caplog):
@@ -271,7 +241,7 @@ def test_malformed_feed_logs_a_warning_and_returns_nothing(frozen_now, rss_sessi
         b"<item><title>Broken</item></channel></rss>"
     )
 
-    updates = main.fetch_rss_updates(FEED_URL)
+    entries = main.fetch_feed_entries(FEED_URL)
 
-    assert updates == []
+    assert entries == []
     assert "RSS parse warning" in caplog.text

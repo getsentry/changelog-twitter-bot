@@ -8,6 +8,8 @@ This repo defines the infrastructure and required components for a GCP cloud fun
 
 We use cron job that runs every hour to check for new entries in our [Changelog Feed](https://sentry.io/changelog/feed.xml), and post them to twitter if new updates are posted.
 
+An entry counts as new when its guid isn't in `posted-guids.json` in the `changelog-twitter-poster-state` GCS bucket, whatever its publish date. The function adds each guid after posting it; a failed post is retried on the next run. On the first run, with no `posted-guids.json` yet, it records every entry already in the feed without posting any. To post an entry again, remove its guid from the file. If a run finds more than 10 new entries it posts nothing and raises, since that usually means the feed's guids changed.
+
 # Setup
 
 ## GCP

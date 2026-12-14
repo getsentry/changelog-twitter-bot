@@ -38,3 +38,19 @@ resource "google_storage_bucket" "staging_bucket" {
     enabled = true
   }
 }
+
+# Holds posted-guids.json, the changelog entries the function has already
+# posted. Versioned so a bad write can be rolled back. The deployer cannot
+# create buckets, so a human applies this once.
+resource "google_storage_bucket" "state_bucket" {
+  name          = "${local.project}-state"
+  location      = local.bucket_location
+  force_destroy = false
+
+  public_access_prevention    = "enforced"
+  uniform_bucket_level_access = true
+
+  versioning {
+    enabled = true
+  }
+}

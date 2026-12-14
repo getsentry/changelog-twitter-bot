@@ -3,55 +3,137 @@ from unittest import mock
 import pytest
 
 import main
+from conftest import FakeBucket
 
-VALID_UPDATE = {
-    "title": "Session Replay for Mobile",
-    "description": "Replay is now available on iOS and Android.",
-    "link": "https://sentry.io/changelog/session-replay-mobile/",
-}
-ANOTHER_UPDATE = {
-    "title": "New Alert Rules",
-    "description": "Alert on anything.",
-    "link": "https://sentry.io/changelog/new-alert-rules/",
-}
-INVALID_UPDATE = {"title": "", "description": "No title here", "link": "https://sentry.io/x/"}
+# Feed order is newest first.
+NEWER = main.FeedEntry(
+    guid="https://sentry.io/changelog/session-replay-mobile",
+    title="Session Replay for Mobile",
+    description="Replay is now available on iOS and Android.",
+    link="https://sentry.io/changelog/session-replay-mobile",
+)
+OLDER = main.FeedEntry(
+    guid="https://sentry.io/changelog/new-alert-rules",
+    title="New Alert Rules",
+    description="Alert on anything.",
+    link="https://sentry.io/changelog/new-alert-rules",
+)
+INVALID = main.FeedEntry(
+    guid="https://sentry.io/changelog/untitled",
+    title="",
+    description="No title here",
+    link="https://sentry.io/changelog/untitled",
+)
+
+
+def stored_guids(bucket: FakeBucket) -> set[str]:
+    state = main.load_posted_guids(bucket)
+    assert state is not None
+    return state[0]
 
 
 @pytest.fixture
-def fetch_rss_updates(monkeypatch):
+def fetch_feed_entries(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     fetch = mock.Mock(return_value=[])
-    monkeypatch.setattr(main, "fetch_rss_updates", fetch)
+    monkeypatch.setattr(main, "fetch_feed_entries", fetch)
     return fetch
 
 
 @pytest.fixture
-def oauth_session(monkeypatch):
+def oauth_session(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     oauth_cls = mock.Mock()
     monkeypatch.setattr(main, "OAuth1Session", oauth_cls)
     return oauth_cls
 
 
 @pytest.fixture
-def post_to_twitter(monkeypatch):
+def post_to_twitter(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     post = mock.Mock(return_value=None)
     monkeypatch.setattr(main, "post_to_twitter", post)
     return post
 
 
 @pytest.fixture
-def capture_exception(monkeypatch):
+def capture_exception(monkeypatch: pytest.MonkeyPatch) -> mock.Mock:
     capture = mock.Mock()
     monkeypatch.setattr(main.sentry_sdk, "capture_exception", capture)
     return capture
 
 
-def test_fetches_the_configured_feed(fetch_rss_updates, oauth_session, post_to_twitter):
+@pytest.fixture
+def seeded(state_bucket: FakeBucket) -> FakeBucket:
+    main.save_posted_guids(state_bucket, set(), 0)
+    return state_bucket
+
+
+def test_fetches_the_configured_feed(
+    fetch_feed_entries: mock.Mock, seeded: FakeBucket, post_to_twitter: mock.Mock
+) -> None:
     main.main(None)
 
-    fetch_rss_updates.assert_called_once_with(main.rss_feed_url)
+    fetch_feed_entries.assert_called_once_with(main.rss_feed_url)
 
 
-def test_no_updates_posts_nothing(fetch_rss_updates, oauth_session, post_to_twitter):
+def test_first_run_records_the_feed_without_posting(
+    fetch_feed_entries: mock.Mock,
+    state_bucket: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+) -> None:
+    fetch_feed_entries.return_value = [NEWER, OLDER]
+
+    result = main.main(None)
+
+    assert result == ("Seeded state with 2 existing entries", 200)
+    assert stored_guids(state_bucket) == {NEWER["guid"], OLDER["guid"]}
+    post_to_twitter.assert_not_called()
+
+
+def test_posts_unposted_entries_oldest_first_and_records_them(
+    fetch_feed_entries: mock.Mock,
+    seeded: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+) -> None:
+    fetch_feed_entries.return_value = [NEWER, OLDER]
+
+    result = main.main(None)
+
+    assert result == ("Posted 2 tweets, 0 failed", 200)
+    oauth = oauth_session.return_value
+    assert post_to_twitter.call_args_list == [
+        mock.call(oauth, {"text": main.validate_component(OLDER)}),
+        mock.call(oauth, {"text": main.validate_component(NEWER)}),
+    ]
+    assert stored_guids(seeded) == {NEWER["guid"], OLDER["guid"]}
+
+
+def test_skips_entries_already_posted(
+    fetch_feed_entries: mock.Mock,
+    state_bucket: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+) -> None:
+    main.save_posted_guids(state_bucket, {OLDER["guid"]}, 0)
+    fetch_feed_entries.return_value = [NEWER, OLDER]
+
+    result = main.main(None)
+
+    assert result == ("Posted 1 tweets, 0 failed", 200)
+    post_to_twitter.assert_called_once_with(
+        oauth_session.return_value, {"text": main.validate_component(NEWER)}
+    )
+
+
+def test_nothing_new_posts_nothing(
+    fetch_feed_entries: mock.Mock,
+    state_bucket: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+) -> None:
+    main.save_posted_guids(state_bucket, {NEWER["guid"]}, 0)
+    fetch_feed_entries.return_value = [NEWER]
+
     result = main.main(None)
 
     assert result == ("No updates found", 200)
@@ -59,58 +141,75 @@ def test_no_updates_posts_nothing(fetch_rss_updates, oauth_session, post_to_twit
     post_to_twitter.assert_not_called()
 
 
-def test_posts_each_valid_update(fetch_rss_updates, oauth_session, post_to_twitter):
-    fetch_rss_updates.return_value = [VALID_UPDATE, ANOTHER_UPDATE]
-
-    result = main.main(None)
-
-    assert result == ("Posted 2 tweets, 0 failed", 200)
-    oauth = oauth_session.return_value
-    assert post_to_twitter.call_args_list == [
-        mock.call(oauth, {"text": main.validate_component(VALID_UPDATE)}),
-        mock.call(oauth, {"text": main.validate_component(ANOTHER_UPDATE)}),
-    ]
-
-
-def test_skips_updates_that_fail_validation(fetch_rss_updates, oauth_session, post_to_twitter):
-    fetch_rss_updates.return_value = [INVALID_UPDATE, VALID_UPDATE]
+def test_invalid_entries_are_recorded_but_not_posted(
+    fetch_feed_entries: mock.Mock,
+    seeded: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+) -> None:
+    fetch_feed_entries.return_value = [NEWER, INVALID]
 
     result = main.main(None)
 
     assert result == ("Posted 1 tweets, 0 failed", 200)
     post_to_twitter.assert_called_once_with(
-        oauth_session.return_value, {"text": main.validate_component(VALID_UPDATE)}
+        oauth_session.return_value, {"text": main.validate_component(NEWER)}
     )
+    assert stored_guids(seeded) == {NEWER["guid"], INVALID["guid"]}
 
 
-def test_only_invalid_updates_posts_nothing(fetch_rss_updates, oauth_session, post_to_twitter):
-    fetch_rss_updates.return_value = [INVALID_UPDATE]
-
-    result = main.main(None)
-
-    assert result == ("Posted 0 tweets, 0 failed", 200)
-    post_to_twitter.assert_not_called()
-
-
-def test_a_failed_post_is_reported_and_does_not_stop_the_rest(
-    fetch_rss_updates, oauth_session, post_to_twitter, capture_exception, caplog
-):
-    fetch_rss_updates.return_value = [VALID_UPDATE, ANOTHER_UPDATE]
-    post_to_twitter.side_effect = [RuntimeError("Twitter API error: 403 forbidden"), None]
+def test_a_failed_post_is_reported_and_retried_on_the_next_run(
+    fetch_feed_entries: mock.Mock,
+    seeded: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+    capture_exception: mock.Mock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fetch_feed_entries.return_value = [NEWER, OLDER]
+    post_to_twitter.side_effect = [RuntimeError("Twitter API error: 503"), None]
 
     result = main.main(None)
 
     assert result == ("Posted 1 tweets, 1 failed", 200)
-    assert post_to_twitter.call_count == 2
     capture_exception.assert_called_once()
-    assert "Failed to post tweet for: Session Replay for Mobile" in caplog.text
-    assert "Posted 1 tweets, 1 failed" in caplog.text
+    assert "Failed to post tweet for: New Alert Rules" in caplog.text
+    assert stored_guids(seeded) == {NEWER["guid"]}
+
+    post_to_twitter.side_effect = None
+    post_to_twitter.reset_mock()
+
+    assert main.main(None) == ("Posted 1 tweets, 0 failed", 200)
+    post_to_twitter.assert_called_once_with(
+        oauth_session.return_value, {"text": main.validate_component(OLDER)}
+    )
+
+
+def test_refuses_to_post_more_than_the_per_run_limit(
+    fetch_feed_entries: mock.Mock,
+    seeded: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+) -> None:
+    fetch_feed_entries.return_value = [
+        main.FeedEntry(guid=f"g{i}", title=f"t{i}", description="", link=f"https://sentry.io/{i}")
+        for i in range(main.MAX_POSTS_PER_RUN + 1)
+    ]
+
+    with pytest.raises(RuntimeError, match="unposted feed entries"):
+        main.main(None)
+
+    post_to_twitter.assert_not_called()
+    assert stored_guids(seeded) == set()
 
 
 def test_authenticates_with_the_configured_credentials(
-    fetch_rss_updates, oauth_session, post_to_twitter
-):
-    fetch_rss_updates.return_value = [VALID_UPDATE]
+    fetch_feed_entries: mock.Mock,
+    seeded: FakeBucket,
+    oauth_session: mock.Mock,
+    post_to_twitter: mock.Mock,
+) -> None:
+    fetch_feed_entries.return_value = [NEWER]
 
     main.main(None)
 
@@ -122,8 +221,10 @@ def test_authenticates_with_the_configured_credentials(
     )
 
 
-def test_feed_fetch_failure_propagates(fetch_rss_updates, oauth_session, post_to_twitter):
-    fetch_rss_updates.side_effect = RuntimeError("feed down")
+def test_feed_fetch_failure_propagates(
+    fetch_feed_entries: mock.Mock, seeded: FakeBucket, oauth_session: mock.Mock
+) -> None:
+    fetch_feed_entries.side_effect = RuntimeError("feed down")
 
     with pytest.raises(RuntimeError, match="feed down"):
         main.main(None)

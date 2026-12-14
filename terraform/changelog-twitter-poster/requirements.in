@@ -4,6 +4,7 @@
 # Cloud Functions installs requirements.txt only.
 feedparser==6.0.14
 functions-framework==3.10.2
+google-cloud-storage==3.18.1
 oauthlib==4.0.1
 requests==2.34.2
 requests-oauthlib==2.0.0
