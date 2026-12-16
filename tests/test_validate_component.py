@@ -73,9 +73,7 @@ def test_rejects_when_title_and_link_alone_exceed_the_limit(caplog):
 def test_allows_empty_description():
     message = main.validate_component({"title": TITLE, "description": "", "link": LINK})
 
-    assert message
-    assert message.startswith(TITLE)
-    assert message.endswith(LINK)
+    assert message == f"{TITLE}\n\n{LINK}"
 
 
 @pytest.mark.parametrize(

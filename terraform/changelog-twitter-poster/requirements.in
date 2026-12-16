@@ -2,9 +2,9 @@
 # Edit this file, then regenerate requirements.txt:
 #   pip-compile --generate-hashes requirements.in
 # Cloud Functions installs requirements.txt only.
-feedparser==6.0.14
 functions-framework==3.10.2
 oauthlib==4.0.1
+pyyaml==6.0.5
 requests==2.34.2
 requests-oauthlib==2.0.0
 sentry-sdk==3.1.0

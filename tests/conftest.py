@@ -17,7 +17,6 @@ TEST_ENV = {
     "sentrychangelog_twitter_consumer_secret": "test-consumer-secret",
     "sentrychangelog_twitter_access_token": "test-access-token",
     "sentrychangelog_twitter_access_token_secret": "test-access-token-secret",
-    "RSS_FEED_URL": "https://example.com/changelog/feed.xml",
 }
 
 for _key, _value in TEST_ENV.items():

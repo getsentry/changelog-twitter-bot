@@ -226,6 +226,11 @@ resource "google_cloud_scheduler_job" "cron_scheduler" {
   time_zone        = var.time_zone
   attempt_deadline = var.attempt_deadline
 
+  retry_config {
+    retry_count          = var.retry_count
+    min_backoff_duration = var.min_backoff_duration
+  }
+
   http_target {
     http_method = var.http_method
     uri         = google_cloudfunctions2_function.function.url
