@@ -6,7 +6,9 @@ This is a GCP Cloud Function that listens to [Sentry Changelog](https://sentry.i
 
 This repo defines the infrastructure and required components for a GCP cloud function that listens to webhooks and posts the data to Twitter. The intention is to update our Changelog Twitter account with updates that are posted to [Sentry Changelog](https://sentry.io/changelog/). 
 
-We use cron job that runs every hour to check for new entries in our [Changelog Feed](https://sentry.io/changelog/feed.xml), and post them to twitter if new updates are posted.
+Changelog entries are Markdown files in [getsentry/sentry-changelog](https://github.com/getsentry/sentry-changelog), and an entry goes live when the Vercel production deploy that adds it succeeds. A cron job runs every hour and reads that repository's production deployments from the public GitHub API, without a token. It posts the entry files added between the last production deploy before its window and the last one in it. The window is the hour before the run's scheduled time, shifted back 5 minutes, so consecutive runs neither overlap nor leave gaps, and Cloud Scheduler retries a failed run with the same window. The `date` in an entry's frontmatter is only used to skip entries dated more than 7 days back, such as backfills. Only deployments created by `vercel[bot]` count, and the deployed commit must be on `main`, so a deployment record created by hand for an unreviewed commit can't tweet. An entry file that fails to parse is reported to Sentry and skipped, and the run still posts the rest.
+
+A run started by hand covers the hour before the next scheduled run, so the next scheduled run can post the same entries again.
 
 # Setup
 
@@ -54,7 +56,7 @@ The twitter ones can be retrieved in the Twitter section below.
 
 ## Tests
 
-The function's logic in `terraform/changelog-twitter-poster/main.py` has unit tests in `tests/`. They don't touch the network: feed fetching and the Twitter API are mocked, and the credentials `main.py` requires at import time are stubbed in `tests/conftest.py`. The same suite runs in CI on every pull request.
+The function's logic in `terraform/changelog-twitter-poster/main.py` has unit tests in `tests/`. They don't touch the network: GitHub requests and the Twitter API are mocked, and the credentials `main.py` requires at import time are stubbed in `tests/conftest.py`. The same suite runs in CI on every pull request.
 
 ```
 python3.14 -m venv .venv && source .venv/bin/activate

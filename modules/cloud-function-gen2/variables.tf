@@ -170,3 +170,15 @@ variable "attempt_deadline" {
   description = "Deadline for the function to return before job fail, max 1800s or 30m"
   default     = "320s"
 }
+
+variable "retry_count" {
+  type        = number
+  description = "Times Cloud Scheduler retries a run that fails, default 0"
+  default     = 0
+}
+
+variable "min_backoff_duration" {
+  type        = string
+  description = "Wait before the first Cloud Scheduler retry; each later retry waits twice as long"
+  default     = "5s"
+}

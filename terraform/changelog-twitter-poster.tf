@@ -5,13 +5,17 @@ module "changelog-twitter-poster" {
   source_dir          = "changelog-twitter-poster"
   execution_timeout   = 120
   available_memory_mb = "128Mi"
-  schedule            = "0 * * * *" # fetch new rss every hour
+  schedule            = "0 * * * *" # post entries deployed in the past hour
   owner               = "jeffrey.hung@sentry.com"
   deploy_sa_email     = local.deploy_sa_email
 
+  # A failed GitHub read fails the run before anything is posted. Retries
+  # cover the same window, because the schedule time stays the same.
+  retry_count          = 3
+  min_backoff_duration = "60s"
+
   environment_variables = {
-    RSS_FEED_URL = "https://sentry.io/changelog/feed.xml"
-    SENTRY_DSN   = "https://c11f58f9dcc1025a77ec56fc35853ee1@o1.ingest.us.sentry.io/4507657212592128"
+    SENTRY_DSN = "https://c11f58f9dcc1025a77ec56fc35853ee1@o1.ingest.us.sentry.io/4507657212592128"
   }
 
   secret_environment_variables = [
