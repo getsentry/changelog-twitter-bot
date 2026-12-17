@@ -1,4 +1,5 @@
 import json
+from unittest import mock
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Self, override
 
@@ -59,11 +60,27 @@ def github(monkeypatch: pytest.MonkeyPatch) -> FakeTransport:
     return transport
 
 
-def add_deploys(transport: FakeTransport, deploys: list[tuple[int, str, list[dict[str, str]]]]) -> None:
-    """Register production deployments, newest first, with their statuses."""
-    transport.add_json(f"{REPO_API}/deployments", [{"id": id_, "sha": sha} for id_, sha, _ in deploys])
+def add_deploys(
+    transport: FakeTransport,
+    deploys: list[tuple[int, str, list[dict[str, str]]]],
+    creators: dict[int, str] | None = None,
+) -> None:
+    """Register production deployments, newest first, with their statuses.
+    Vercel creates each one unless `creators` names someone else."""
+    creators = creators or {}
+    transport.add_json(
+        f"{REPO_API}/deployments",
+        [
+            {"id": id_, "sha": sha, "creator": {"login": creators.get(id_, main.TRUSTED_DEPLOYER)}}
+            for id_, sha, _ in deploys
+        ],
+    )
     for id_, _, statuses in deploys:
         transport.add_json(f"{REPO_API}/deployments/{id_}/statuses", statuses)
+
+
+def on_main(transport: FakeTransport, sha: str, status: str = "behind") -> None:
+    transport.add_json(f"{REPO_API}/compare/{main.PRODUCTION_BRANCH}...{sha}", {"status": status})
 
 
 def success(at: datetime) -> dict[str, str]:
@@ -161,6 +178,28 @@ def test_raises_when_no_deploy_precedes_the_window(github: FakeTransport) -> Non
 
     with pytest.raises(RuntimeError, match="No production deploy before"):
         main.find_deploys(main.build_github_session(), WINDOW_START, WINDOW_END)
+
+
+def test_ignores_deployments_that_vercel_did_not_create(github: FakeTransport) -> None:
+    # Anyone with write access can create a "successful" production deployment
+    # for an unreviewed commit; it must not decide what gets tweeted.
+    add_deploys(
+        github,
+        [
+            (3, "forged", [success(WINDOW_START + timedelta(minutes=50))]),
+            (2, "latest", [success(WINDOW_START + timedelta(minutes=10))]),
+            (1, "forged-base", [success(WINDOW_START - timedelta(minutes=1))]),
+            (0, "base", [success(WINDOW_START - timedelta(hours=2))]),
+        ],
+        creators={3: "someone", 1: "github-actions[bot]"},
+    )
+
+    base, head = main.find_deploys(main.build_github_session(), WINDOW_START, WINDOW_END)
+
+    assert base.sha == "base"
+    assert head is not None and head.sha == "latest"
+    assert f"{REPO_API}/deployments/3/statuses" not in github.requested
+    assert f"{REPO_API}/deployments/1/statuses" not in github.requested
 
 
 def test_lists_only_production_deployments(github: FakeTransport) -> None:
@@ -277,6 +316,7 @@ def test_posts_an_entry_deployed_in_the_window_whatever_its_date(github: FakeTra
             (1, "base", [success(datetime(2026, 12, 13, 18, 0, tzinfo=timezone.utc))]),
         ],
     )
+    on_main(github, "head")
     github.add_json(
         f"{REPO_API}/compare/base...head",
         {
@@ -312,6 +352,7 @@ def test_an_unreadable_entry_fails_the_run(github: FakeTransport) -> None:
             (1, "base", [success(WINDOW_START - timedelta(minutes=1))]),
         ],
     )
+    on_main(github, "head")
     github.add_json(
         f"{REPO_API}/compare/base...head",
         {"files": [{"filename": "content/changelog/missing.md", "status": "added"}]},
@@ -319,6 +360,57 @@ def test_an_unreadable_entry_fails_the_run(github: FakeTransport) -> None:
 
     with pytest.raises(requests.HTTPError):
         main.fetch_new_entries(WINDOW_START, WINDOW_END)
+
+
+@pytest.mark.parametrize("status", ["ahead", "diverged"])
+def test_refuses_a_deployed_sha_that_is_not_on_main(github: FakeTransport, status: str) -> None:
+    add_deploys(
+        github,
+        [
+            (2, "head", [success(WINDOW_START + timedelta(minutes=1))]),
+            (1, "base", [success(WINDOW_START - timedelta(minutes=1))]),
+        ],
+    )
+    on_main(github, "head", status=status)
+
+    with pytest.raises(RuntimeError, match="is not on main"):
+        main.fetch_new_entries(WINDOW_START, WINDOW_END)
+
+    assert f"{REPO_API}/compare/base...head" not in github.requested
+    assert not any(url.startswith(main.GITHUB_RAW_URL) for url in github.requested)
+
+
+def test_a_malformed_entry_is_reported_and_skipped(github: FakeTransport, monkeypatch: pytest.MonkeyPatch) -> None:
+    capture = mock.Mock()
+    monkeypatch.setattr(main.sentry_sdk, "capture_exception", capture)
+    add_deploys(
+        github,
+        [
+            (2, "head", [success(WINDOW_START + timedelta(minutes=1))]),
+            (1, "base", [success(WINDOW_START - timedelta(minutes=1))]),
+        ],
+    )
+    on_main(github, "head")
+    github.add_json(
+        f"{REPO_API}/compare/base...head",
+        {
+            "files": [
+                {"filename": "content/changelog/a-bad-slug.md", "status": "added"},
+                {"filename": "content/changelog/b-bad-yaml.md", "status": "added"},
+                {"filename": "content/changelog/c-good.md", "status": "added"},
+            ]
+        },
+    )
+    add_entry_file(
+        github, "head", "content/changelog/a-bad-slug.md", changelog_file("Bad", "date: 2026-12-14", "slug: Not_A_Slug\n")
+    )
+    add_entry_file(github, "head", "content/changelog/b-bad-yaml.md", "---\ntitle: [unclosed\n---\n")
+    add_entry_file(github, "head", "content/changelog/c-good.md", changelog_file("Good", "date: 2026-12-14"))
+
+    entries = main.fetch_new_entries(WINDOW_START, WINDOW_END)
+
+    assert [entry.title for entry in entries] == ["Good"]
+    assert capture.call_count == 2
 
 
 def test_sends_github_api_headers() -> None:

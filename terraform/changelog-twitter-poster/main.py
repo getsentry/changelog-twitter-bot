@@ -25,6 +25,11 @@ CHANGELOG_URL = "https://sentry.io/changelog"
 GITHUB_API_URL = "https://api.github.com"
 GITHUB_RAW_URL = "https://raw.githubusercontent.com"
 PRODUCTION_ENVIRONMENT = "Production"
+# Anyone with write access to the repository can create a deployment with any
+# sha and mark it successful, bypassing the review that main requires. Only
+# trust production deployments that Vercel created for a commit on main.
+TRUSTED_DEPLOYER = "vercel[bot]"
+PRODUCTION_BRANCH = "main"
 DEPLOYMENTS_PAGE_SIZE = 100
 
 # The function runs hourly. Each run covers the hour before its scheduled
@@ -193,6 +198,11 @@ def find_deploys(session: requests.Session, start: datetime, end: datetime) -> t
         sha = deployment.get("sha")
         if not isinstance(deployment_id, int) or not isinstance(sha, str):
             raise ValueError("Deployment without an id or sha")
+        creator = deployment.get("creator")
+        login = creator.get("login") if isinstance(creator, dict) else None
+        if login != TRUSTED_DEPLOYER:
+            logging.warning("Ignoring deployment %s of %s created by %r", deployment_id, sha, login)
+            continue
         succeeded_at = find_success_time(session, deployment_id)
         if succeeded_at is None or succeeded_at >= end:
             continue
@@ -205,6 +215,15 @@ def find_deploys(session: requests.Session, start: datetime, end: datetime) -> t
     raise RuntimeError(
         f"No production deploy before {start.isoformat()} in the last {DEPLOYMENTS_PAGE_SIZE} deployments"
     )
+
+
+def ensure_on_production_branch(session: requests.Session, sha: str) -> None:
+    """Raise unless `sha` is reachable from the production branch."""
+    comparison = github_get(session, f"/repos/{CHANGELOG_REPO}/compare/{PRODUCTION_BRANCH}...{sha}")
+    status = comparison.get("status") if isinstance(comparison, dict) else None
+    # "identical" or "behind" means every commit in `sha` is already on the branch.
+    if status not in ("identical", "behind"):
+        raise RuntimeError(f"Deployed sha {sha} is not on {PRODUCTION_BRANCH} (status {status!r})")
 
 
 def is_entry_file(path: str) -> bool:
@@ -277,10 +296,10 @@ def parse_entry(path: str, text: str) -> Entry:
     )
 
 
-def fetch_entry(session: requests.Session, sha: str, path: str) -> Entry:
+def fetch_entry_text(session: requests.Session, sha: str, path: str) -> str:
     response = session.get(f"{GITHUB_RAW_URL}/{CHANGELOG_REPO}/{sha}/{path}", timeout=HTTP_TIMEOUT_SECONDS)
     response.raise_for_status()
-    return parse_entry(path, response.text)
+    return response.text
 
 
 def fetch_new_entries(start: datetime, end: datetime) -> list[Entry]:
@@ -290,8 +309,18 @@ def fetch_new_entries(start: datetime, end: datetime) -> list[Entry]:
         if head is None:
             logging.info("No production deploy succeeded between %s and %s", start, end)
             return []
+        ensure_on_production_branch(session, head.sha)
         paths = find_added_entry_files(session, base.sha, head.sha)
-        entries = [fetch_entry(session, head.sha, path) for path in paths]
+        entries: list[Entry] = []
+        for path in paths:
+            # A failed read raises so the run is retried. A malformed file
+            # won't parse on a retry either, so skip it and keep the others.
+            text = fetch_entry_text(session, head.sha, path)
+            try:
+                entries.append(parse_entry(path, text))
+            except (ValueError, yaml.YAMLError):
+                logging.exception("Skipping malformed entry %s", path)
+                sentry_sdk.capture_exception()
 
     logging.info("Deploys %s...%s added %d entries", base.sha, head.sha, len(entries))
     oldest = end.date() - MAX_ENTRY_AGE
