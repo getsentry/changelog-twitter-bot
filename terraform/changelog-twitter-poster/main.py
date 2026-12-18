@@ -12,6 +12,7 @@ from werkzeug.wrappers import Request
 from requests_oauthlib import OAuth1Session
 import sentry_sdk
 from sentry_sdk.integrations.gcp import GcpIntegration
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 HTTP_TIMEOUT_SECONDS = 10
 USER_AGENT = "sentry-changelog-twitter-bot (+https://github.com/getsentry/changelog-twitter-bot)"
@@ -62,6 +63,7 @@ sentry_sdk.init(
     dsn=os.environ.get("SENTRY_DSN"),
     integrations=[
         GcpIntegration(timeout_warning=True),
+        LoggingIntegration(level=None, event_level=logging.ERROR),
     ],
     # Set traces_sample_rate to 1.0 to capture 100%
     # of transactions for tracing.
