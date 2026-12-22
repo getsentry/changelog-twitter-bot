@@ -178,6 +178,7 @@ resource "google_cloudfunctions2_function" "function" {
     google_project_iam_member.build_sa_logwriter_iam,
     google_project_iam_member.build_sa_artifactregistry_iam,
     google_storage_bucket_iam_member.build_sa_source_reader,
+    google_secret_manager_secret_iam_member.secret_iam,
     data.archive_file.source
   ]
 }

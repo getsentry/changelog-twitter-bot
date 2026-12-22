@@ -17,6 +17,7 @@ TEST_ENV = {
     "sentrychangelog_twitter_consumer_secret": "test-consumer-secret",
     "sentrychangelog_twitter_access_token": "test-access-token",
     "sentrychangelog_twitter_access_token_secret": "test-access-token-secret",
+    "sentrychangelog_github_token": "test-github-token",
 }
 
 for _key, _value in TEST_ENV.items():
