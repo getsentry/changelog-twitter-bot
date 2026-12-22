@@ -52,6 +52,7 @@ REQUIRED_ENV_VARS = [
     "sentrychangelog_twitter_consumer_secret",
     "sentrychangelog_twitter_access_token",
     "sentrychangelog_twitter_access_token_secret",
+    "sentrychangelog_github_token",
 ]
 
 for _var in REQUIRED_ENV_VARS:
@@ -72,6 +73,7 @@ sentrychangelog_twitter_consumer_key = os.environ["sentrychangelog_twitter_consu
 sentrychangelog_twitter_consumer_secret = os.environ["sentrychangelog_twitter_consumer_secret"]
 sentrychangelog_twitter_access_token = os.environ["sentrychangelog_twitter_access_token"]
 sentrychangelog_twitter_access_token_secret = os.environ["sentrychangelog_twitter_access_token_secret"]
+sentrychangelog_github_token = os.environ["sentrychangelog_github_token"]
 
 
 TWEET_MAX_LENGTH = 280
@@ -134,10 +136,12 @@ def post_to_twitter(oauth, payload):
 
 
 def build_github_session() -> requests.Session:
-    # The repository is public, so reads need no token. A failed request
-    # raises, and Cloud Scheduler retries the run with the same window.
+    # The repository is public, but GitHub limits requests without a token by IP
+    # address, and Cloud Functions share theirs with other customers. A failed
+    # request raises, and Cloud Scheduler retries the run with the same window.
     session = requests.Session()
     session.headers["User-Agent"] = USER_AGENT
+    session.headers["Authorization"] = f"Bearer {sentrychangelog_github_token}"
     session.headers["Accept"] = "application/vnd.github+json"
     session.headers["X-GitHub-Api-Version"] = "2022-11-28"
     return session

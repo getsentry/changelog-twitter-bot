@@ -6,7 +6,7 @@ This is a GCP Cloud Function that listens to [Sentry Changelog](https://sentry.i
 
 This repo defines the infrastructure and required components for a GCP cloud function that listens to webhooks and posts the data to Twitter. The intention is to update our Changelog Twitter account with updates that are posted to [Sentry Changelog](https://sentry.io/changelog/). 
 
-Changelog entries are Markdown files in [getsentry/sentry-changelog](https://github.com/getsentry/sentry-changelog), and an entry goes live when the Vercel production deploy that adds it succeeds. A cron job runs every hour and reads that repository's production deployments from the public GitHub API, without a token. It posts the entry files added between the last production deploy before its window and the last one in it. The window is the hour before the run's scheduled time, shifted back 5 minutes, so consecutive runs neither overlap nor leave gaps, and Cloud Scheduler retries a failed run with the same window. The `date` in an entry's frontmatter is only used to skip entries dated more than 7 days back, such as backfills. Only deployments created by `vercel[bot]` count, and the deployed commit must be on `main`, so a deployment record created by hand for an unreviewed commit can't tweet. An entry file that fails to parse is reported to Sentry and skipped, and the run still posts the rest.
+Changelog entries are Markdown files in [getsentry/sentry-changelog](https://github.com/getsentry/sentry-changelog), and an entry goes live when the Vercel production deploy that adds it succeeds. A cron job runs every hour and reads that repository's production deployments from the GitHub API. It posts the entry files added between the last production deploy before its window and the last one in it. The window is the hour before the run's scheduled time, shifted back 5 minutes, so consecutive runs neither overlap nor leave gaps, and Cloud Scheduler retries a failed run with the same window. The `date` in an entry's frontmatter is only used to skip entries dated more than 7 days back, such as backfills. Only deployments created by `vercel[bot]` count, and the deployed commit must be on `main`, so a deployment record created by hand for an unreviewed commit can't tweet. An entry file that fails to parse is reported to Sentry and skipped, and the run still posts the rest.
 
 A run started by hand covers the hour before the next scheduled run, so the next scheduled run can post the same entries again.
 
@@ -48,9 +48,14 @@ sentrychangelog_twitter_consumer_key
 sentrychangelog_twitter_consumer_secret
 sentrychangelog_twitter_access_token
 sentrychangelog_twitter_access_token_secret
+sentrychangelog_github_token
 sentrychangelog_webhook_auth_header
 ```
 The twitter ones can be retrieved in the Twitter section below.
+
+`sentrychangelog_github_token` is a fine-grained GitHub token with read-only access to public repositories and no other permissions. The function reads a public repository, but without a token GitHub limits requests by IP address, and Cloud Functions share theirs with other customers.
+
+A new secret needs a value before the function that uses it can deploy. Create the secret first with `terraform apply -target='google_secret_manager_secret.secret["<name>"]'`, add its value, and then merge.
 
 `sentrychangelog_webhook_auth_header` is a preshared secret that's setup in Zapier's webhook as a `Authorization` header to authorize the webhooks requests.
 

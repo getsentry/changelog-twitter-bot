@@ -39,5 +39,10 @@ module "changelog-twitter-poster" {
       secret  = google_secret_manager_secret.secret["sentrychangelog_twitter_access_token_secret"].secret_id
       version = "latest"
     },
+    {
+      key     = "sentrychangelog_github_token"
+      secret  = google_secret_manager_secret.secret["sentrychangelog_github_token"].secret_id
+      version = "latest"
+    },
   ]
 }

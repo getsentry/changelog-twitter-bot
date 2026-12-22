@@ -418,5 +418,5 @@ def test_sends_github_api_headers() -> None:
 
     assert session.headers["Accept"] == "application/vnd.github+json"
     assert "changelog-twitter-bot" in session.headers["User-Agent"]
-    assert "Authorization" not in session.headers
+    assert session.headers["Authorization"] == "Bearer test-github-token"
 
